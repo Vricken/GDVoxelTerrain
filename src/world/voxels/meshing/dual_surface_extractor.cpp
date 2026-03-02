@@ -1,7 +1,9 @@
 #include "dual_surface_extractor.h"
+#include <algorithm>
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+#include <unordered_set>
 
 #include "utility/utils.h"
 #include "voxel_terrain.h"
@@ -14,13 +16,35 @@ DualSurfaceExtractor::DualSurfaceExtractor(const JarVoxelTerrain &terrain)
     _split_by_material = terrain.get_material_mode() == VoxelMaterialMode::VOXEL_MATERIAL_MODE_MULTIPLE_MESHES;
 }
 
+DualSurfaceExtractor::PrimitiveKey DualSurfaceExtractor::make_triangle_key(int n0, int n1, int n2,
+                                                                           uint32_t material_index) const
+{
+    PrimitiveKey key;
+    key.vertices = {n0, n1, n2, -1};
+    std::sort(key.vertices.begin(), key.vertices.begin() + 3);
+    key.material = _split_by_material ? material_index : 0;
+    key.is_quad = false;
+    return key;
+}
+
+DualSurfaceExtractor::PrimitiveKey DualSurfaceExtractor::make_quad_key(int n0, int n1, int n2, int n3,
+                                                                       uint32_t material_index) const
+{
+    PrimitiveKey key;
+    key.vertices = {n0, n1, n2, n3};
+    std::sort(key.vertices.begin(), key.vertices.end());
+    key.material = _split_by_material ? material_index : 0;
+    key.is_quad = true;
+    return key;
+}
+
 void DualSurfaceExtractor::create_vertex(const JarVoxelTerrain &terrain, const int node_id,
                                          const std::vector<int> &neighbours, const bool on_ring)
 {
     glm::vec3 vertexPosition(0.0f);
     glm::vec4 color(0, 0, 0, 0);
     glm::vec3 normal(0.0f);
-    int duplicates = 0, edge_crossings = 0;
+    int edge_crossings = 0;
     auto material_mode = terrain.get_material_mode();
     for (auto &edge : MeshChunk::Edges)
     {
@@ -95,6 +119,7 @@ ExtractedMeshData *DualSurfaceExtractor::generate_mesh_data(const JarVoxelTerrai
 {
     _meshChunk = std::make_unique<MeshChunk>(terrain, chunk);
     _chunk = const_cast<VoxelOctreeNode *>(&chunk);
+    _emittedPrimitives.clear();
 
     for (size_t node_id = 0; node_id < _meshChunk->innerNodeCount; node_id++)
     {
@@ -278,6 +303,15 @@ ExtractedMeshData *DualSurfaceExtractor::build_chunk_mesh_data(const JarVoxelTer
 void godot::DualSurfaceExtractor::add_triangle_to_surface(int n0, int n1, int n2, WindingPolicy policy,
                                                           uint32_t material_index)
 {
+    if (n0 < 0 || n1 < 0 || n2 < 0)
+        return;
+    if (n0 == n1 || n1 == n2 || n0 == n2)
+        return;
+
+    PrimitiveKey key = make_triangle_key(n0, n1, n2, material_index);
+    if (!_emittedPrimitives.insert(key).second)
+        return;
+
     if (!_split_by_material)
     {
         _mainSurface.add_triangle(n0, n1, n2, policy);
@@ -290,6 +324,18 @@ void godot::DualSurfaceExtractor::add_triangle_to_surface(int n0, int n1, int n2
 void godot::DualSurfaceExtractor::add_quad_to_surface(int n0, int n1, int n2, int n3, WindingPolicy policy,
                                                       uint32_t material_index)
 {
+    if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0)
+        return;
+
+    std::array<int, 4> unique = {n0, n1, n2, n3};
+    std::sort(unique.begin(), unique.end());
+    if (std::adjacent_find(unique.begin(), unique.end()) != unique.end())
+        return;
+
+    PrimitiveKey key = make_quad_key(n0, n1, n2, n3, material_index);
+    if (!_emittedPrimitives.insert(key).second)
+        return;
+
     if (!_split_by_material)
     {
         _mainSurface.add_quad(n0, n1, n2, n3, policy);
@@ -339,18 +385,35 @@ std::vector<std::vector<int>> DualSurfaceExtractor::find_ring_nodes(const glm::i
     };
 
     std::vector<std::vector<int>> result;
-    for (size_t i = 0; i < 3; i++) // check all directions?
-    {
-        for (auto dir : ring_offsets[i])
-        {
-            int n0 = get_ring_node(pos + dir);
-            int n1 = get_ring_node(pos + dir + face_offsets[i]);
+    if (face < 0 || face >= 3)
+        return result;
 
-            if (n0 >= 0 && n1 >= 0)
+    std::unordered_set<uint64_t> seen_pairs;
+    std::unordered_set<int> seen_single;
+
+    size_t i = static_cast<size_t>(face);
+    for (auto dir : ring_offsets[i])
+    {
+        int n0 = get_ring_node(pos + dir);
+        int n1 = get_ring_node(pos + dir + face_offsets[i]);
+
+        if (n0 >= 0 && n1 >= 0)
+        {
+            int a = std::min(n0, n1);
+            int b = std::max(n0, n1);
+            uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) |
+                           static_cast<uint32_t>(b);
+            if (seen_pairs.insert(key).second)
                 result.push_back({n0, n1});
-            else if (n0 >= 0)
+        }
+        else if (n0 >= 0)
+        {
+            if (seen_single.insert(n0).second)
                 result.push_back({n0});
-            else if (n1 >= 0)
+        }
+        else if (n1 >= 0)
+        {
+            if (seen_single.insert(n1).second)
                 result.push_back({n1});
         }
     }

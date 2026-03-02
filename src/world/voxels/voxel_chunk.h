@@ -33,7 +33,7 @@ namespace godot
     JarVoxelTerrain *_terrain = nullptr;
     MeshInstance3D *mesh_instance = nullptr;
     CollisionShape3D *collision_shape = nullptr;
-    PackedVector3Array _collision_mesh_faces;
+    bool _collider_dirty = false;
 
     // data containers
     Ref<ArrayMesh> array_mesh;
@@ -83,6 +83,7 @@ namespace godot
 
     void update_chunk(JarVoxelTerrain &terrain, VoxelOctreeNode *node, ExtractedMeshData *chunk_mesh_data);
     void update_collision_mesh();
+    void prepare_for_pool();
     void delete_chunk();
   };
 }

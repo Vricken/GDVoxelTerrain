@@ -143,6 +143,9 @@ void JarVoxelChunk::set_material(Ref<ShaderMaterial> p_material)
 
 void JarVoxelChunk::update_chunk(JarVoxelTerrain &terrain, VoxelOctreeNode *node, ExtractedMeshData *chunk_mesh_data)
 {
+    if (mesh_instance == nullptr || collision_shape == nullptr || chunk_mesh_data == nullptr)
+        return;
+
     _terrain = &terrain;
     array_mesh = Ref<ArrayMesh>(Object::cast_to<ArrayMesh>(*mesh_instance->get_mesh()));
     concave_polygon_shape =
@@ -180,23 +183,21 @@ void JarVoxelChunk::update_chunk(JarVoxelTerrain &terrain, VoxelOctreeNode *node
         mesh_instance->set_material_override(nullptr);
 
     bool generate_collider = lod <= terrain.get_collider_max_lod_threshold();
+    _collider_dirty = false;
 
     if (generate_collider)
     {
-        _collision_mesh_faces = chunk_mesh_data->create_collision_mesh();
-        if (_collision_mesh_faces.is_empty())
+        if (array_mesh.is_valid() && array_mesh->get_surface_count() > 0)
         {
-            collision_shape->set_disabled(true);
-        }
-        else
-        {
+            _collider_dirty = true;
             terrain.enqueue_chunk_collider(node);
         }
+        else
+            collision_shape->set_disabled(true);
     }
     else
     {
         collision_shape->set_disabled(true);
-        _collision_mesh_faces = PackedVector3Array();
     }
 
     // generate details
@@ -241,13 +242,53 @@ void JarVoxelChunk::update_chunk(JarVoxelTerrain &terrain, VoxelOctreeNode *node
 
 void JarVoxelChunk::update_collision_mesh()
 {
-    if (_collision_mesh_faces.is_empty())
+    if (!_collider_dirty || array_mesh.is_null() || concave_polygon_shape.is_null())
+        return;
+
+    PackedVector3Array collision_mesh;
+    int surface_count = array_mesh->get_surface_count();
+    for (int i = 0; i < surface_count; ++i)
+    {
+        Array surface_arrays = array_mesh->surface_get_arrays(i);
+        if (surface_arrays.size() <= Mesh::ARRAY_INDEX)
+            continue;
+
+        PackedVector3Array verts = surface_arrays[Mesh::ARRAY_VERTEX];
+        PackedInt32Array indices = surface_arrays[Mesh::ARRAY_INDEX];
+
+        for (int j = 0; j < indices.size(); ++j)
+        {
+            collision_mesh.push_back(verts[indices[j]]);
+        }
+    }
+
+    if (collision_mesh.is_empty())
     {
         collision_shape->set_disabled(true);
+        _collider_dirty = false;
         return;
     }
+
     collision_shape->set_disabled(false);
-    concave_polygon_shape->set_faces(_collision_mesh_faces);
+    concave_polygon_shape->set_faces(collision_mesh);
+    _collider_dirty = false;
+}
+
+void JarVoxelChunk::prepare_for_pool()
+{
+    _terrain = nullptr;
+    _collider_dirty = false;
+
+    if (array_mesh.is_valid())
+        array_mesh->clear_surfaces();
+
+    if (concave_polygon_shape.is_valid())
+        concave_polygon_shape->set_faces(PackedVector3Array());
+
+    if (collision_shape != nullptr)
+        collision_shape->set_disabled(true);
+
+    _update_multi_mesh_instances(0);
 }
 
 void JarVoxelChunk::delete_chunk()

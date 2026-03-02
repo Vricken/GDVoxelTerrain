@@ -12,6 +12,9 @@ More precisely, it uses an octree to store an SDF, which is then meshed using a 
 
 - Note, it has only been tested for Windows 11.
 - Build the source using scons to your target platforms.
+- oneTBB is required by the mesh scheduler queue implementation.
+- oneTBB is handled as a vendored dependency in `third_party/tbb`.
+- `SConstruct` now requires those vendored oneTBB files to already exist and will fail fast if they are missing.
 - move the contents of the addons folder to the addons folder in your project.
 
 ## Usage

@@ -2,7 +2,7 @@
 #include "voxel_terrain.h"
 #include <algorithm>
 #include <cmath>
-#include <execution>
+#include <tbb/task_group.h>
 
 using namespace godot;
 
@@ -58,19 +58,20 @@ void VoxelOctreeNode::update_if_dirty()
         int alternative_material_index = 0;
         int solid_count = 0;
 
-        for (const auto &child : *_children) {
+        for (const auto &child : *_children)
+        {
             auto childValue = child->get_value();
             _value += childValue;
 
-            if (childValue < 0) {
+            if (childValue < 0)
+            {
                 solid_count++;
                 auto child_material_index = child->get_material_index();
-                if(child_material_index== _material_index)
+                if (child_material_index == _material_index)
                     materialCount++;
                 else
                     alternative_material_index = child_material_index;
             }
-
 
             _normal += child->get_normal();
         }
@@ -84,7 +85,8 @@ void VoxelOctreeNode::update_if_dirty()
     _isDirty = false;
 }
 
-bool VoxelOctreeNode::is_modified() const {
+bool VoxelOctreeNode::is_modified() const
+{
     return _isModified;
 }
 
@@ -232,7 +234,7 @@ bool VoxelOctreeNode::should_delete_chunk(const JarVoxelTerrain &terrain) const
     return false;
 }
 
-inline uint16_t VoxelOctreeNode::compute_boundaries(const JarVoxelTerrain &terrain) const
+uint16_t VoxelOctreeNode::compute_boundaries(const JarVoxelTerrain &terrain) const
 {
     static const std::vector<glm::vec3> offsets = {glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 1, 0),
                                                    glm::vec3(0, -1, 0), glm::vec3(0, 0, 1), glm::vec3(0, 0, -1)};
@@ -249,6 +251,11 @@ inline uint16_t VoxelOctreeNode::compute_boundaries(const JarVoxelTerrain &terra
 }
 
 void VoxelOctreeNode::build(JarVoxelTerrain &terrain)
+{
+    build_subtree(terrain, 0);
+}
+
+void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth)
 {
     LoD = terrain.desired_lod(*this);
 
@@ -280,8 +287,28 @@ void VoxelOctreeNode::build(JarVoxelTerrain &terrain)
 
     if (!is_leaf() && !(is_chunk(terrain) && (_chunk != nullptr)) && // || is_enqueued()
         (!is_materialized() || is_above_min_chunk(terrain)))
-        for (auto &child : *_children)
-            child->build(terrain);
+    {
+        bool use_parallel_subtrees = terrain.get_parallel_octree_build() &&
+                                     depth < terrain.get_parallel_octree_max_depth() &&
+                                     static_cast<int>(_sizeLog2) >= terrain.get_parallel_octree_min_size_log2();
+
+        if (use_parallel_subtrees)
+        {
+            tbb::task_group task_group;
+            for (auto &child : *_children)
+            {
+                VoxelOctreeNode *child_ptr = child.get();
+                task_group.run([child_ptr, &terrain, depth]()
+                               { child_ptr->build_subtree(terrain, depth + 1); });
+            }
+            task_group.wait();
+        }
+        else
+        {
+            for (auto &child : *_children)
+                child->build_subtree(terrain, depth + 1);
+        }
+    }
 
     if (!is_chunk(terrain))
         delete_chunk();
@@ -364,8 +391,9 @@ void VoxelOctreeNode::update_chunk(JarVoxelTerrain &terrain, ExtractedMeshData *
 
     if (_chunk == nullptr)
     {
-        _chunk = static_cast<JarVoxelChunk *>(terrain.get_chunk_scene()->instantiate());
-        terrain.add_child(_chunk);
+        _chunk = terrain.acquire_chunk();
+        if (_chunk == nullptr)
+            return;
     }
 
     _chunk->update_chunk(terrain, this, chunkMeshData);
@@ -386,8 +414,10 @@ void VoxelOctreeNode::delete_chunk()
 
     if (_chunk != nullptr)
     {
-        // JarVoxelTerrain::RemoveChunk(_chunk);
-        _chunk->queue_free();
+        if (JarVoxelTerrain *terrain = _chunk->get_terrain())
+            terrain->release_chunk(_chunk);
+        else
+            _chunk->queue_free();
     }
     _chunk = nullptr;
 }
@@ -450,7 +480,7 @@ void VoxelOctreeNode::get_voxel_leaves_in_bounds_excluding_bounds(const JarVoxel
         child->get_voxel_leaves_in_bounds_excluding_bounds(terrain, acceptance_bounds, rejection_bounds, LOD, result);
 }
 
-inline std::unique_ptr<VoxelOctreeNode> VoxelOctreeNode::create_child_node(const glm::vec3 &center, uint32_t size)
+std::unique_ptr<VoxelOctreeNode> VoxelOctreeNode::create_child_node(const glm::vec3 &center, uint32_t size)
 {
     return std::make_unique<VoxelOctreeNode>(this, center, size);
 }

@@ -5,13 +5,14 @@
 #include "dual_surface_extractor.h"
 // #include "stitched_dual_contouring.h"
 #include "voxel_octree_node.h"
+#include <algorithm>
 #include <memory>
 
 using namespace godot;
 
 MeshComputeScheduler::MeshComputeScheduler(int maxConcurrentTasks)
-    : _maxConcurrentTasks(maxConcurrentTasks), _activeTasks(0), _totalTris(0), _prevTris(0),
-      threadPool(maxConcurrentTasks)
+    : _maxConcurrentTasks(std::max(1, maxConcurrentTasks)), _activeTasks(0), _totalTris(0), _prevTris(0),
+      threadPool(std::max(1, maxConcurrentTasks))
 {
 }
 
@@ -61,9 +62,20 @@ void MeshComputeScheduler::run_task(const JarVoxelTerrain &terrain, VoxelOctreeN
         return;
 
     _activeTasks.fetch_add(1, std::memory_order_relaxed);
+    const JarVoxelTerrain *terrain_ptr = &terrain;
+    VoxelOctreeNode *chunk_ptr = &chunk;
 
-    threadPool.enqueue([this, &terrain, &chunk]()
+    threadPool.enqueue([this, terrain_ptr, chunk_ptr]()
                        {
+        struct ActiveTaskGuard
+        {
+            std::atomic<int> &counter;
+            ~ActiveTaskGuard()
+            {
+                counter.fetch_sub(1, std::memory_order_relaxed);
+            }
+        } guard{_activeTasks};
+
         std::unique_ptr<MeshExtractor> meshCompute;
         switch (_meshAlgorithm)
         {
@@ -72,16 +84,15 @@ void MeshComputeScheduler::run_task(const JarVoxelTerrain &terrain, VoxelOctreeN
             break;
         case MeshAlgorithm::STITCHED_SURFACE_NETS:
         default:
-            meshCompute = std::make_unique<DualSurfaceExtractor>(terrain);
+            meshCompute = std::make_unique<DualSurfaceExtractor>(*terrain_ptr);
             break;
         }
 
         ExtractedMeshData *chunkMeshData = nullptr;
         if (meshCompute)
-            chunkMeshData = meshCompute->generate_mesh_data(terrain, chunk);
+            chunkMeshData = meshCompute->generate_mesh_data(*terrain_ptr, *chunk_ptr);
 
-        ChunksToProcess.push(std::make_pair(&(chunk), chunkMeshData));
-        _activeTasks.fetch_sub(1, std::memory_order_relaxed); });
+        ChunksToProcess.push(std::make_pair(chunk_ptr, chunkMeshData)); });
 }
 
 void MeshComputeScheduler::clear_queue()

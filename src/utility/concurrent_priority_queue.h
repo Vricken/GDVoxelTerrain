@@ -1,49 +1,51 @@
 #ifndef CONCURRENT_PRIORITY_QUEUE_H
 #define CONCURRENT_PRIORITY_QUEUE_H
 
-#include <queue>
-#include <mutex>
-#include <condition_variable>
+#include <atomic>
+#include <functional>
+#include <thread>
+#include <tbb/concurrent_priority_queue.h>
 
-namespace godot {
+namespace godot
+{
 
-template <typename T, typename Compare = std::less<T>>
-class ConcurrentPriorityQueue {
-public:
-    void push(T value) {
+    template <typename T, typename Compare = std::less<T>>
+    class ConcurrentPriorityQueue
+    {
+    public:
+        void push(T value)
         {
-            std::lock_guard<std::mutex> lock(mtx);
             q.push(std::move(value));
+            count.fetch_add(1, std::memory_order_relaxed);
         }
-        cv.notify_one();
-    }
 
-    bool try_pop(T& result) {
-        std::lock_guard<std::mutex> lock(mtx);
-        if (q.empty()) return false;
-        result = std::move(q.top());
-        q.pop();
-        return true;
-    }
+        bool try_pop(T &result)
+        {
+            if (!q.try_pop(result))
+                return false;
+            count.fetch_sub(1, std::memory_order_relaxed);
+            return true;
+        }
 
-    T wait_and_pop() {
-        std::unique_lock<std::mutex> lock(mtx);
-        cv.wait(lock, [this]{ return !q.empty(); });
-        T value = std::move(q.top());
-        q.pop();
-        return value;
-    }
+        T wait_and_pop()
+        {
+            T value;
+            while (!try_pop(value))
+            {
+                std::this_thread::yield();
+            }
+            return value;
+        }
 
-    bool empty() const {
-        std::lock_guard<std::mutex> lock(mtx);
-        return q.empty();
-    }
+        bool empty() const
+        {
+            return count.load(std::memory_order_relaxed) == 0;
+        }
 
-private:
-    mutable std::mutex mtx;
-    std::priority_queue<T, std::vector<T>, Compare> q;
-    std::condition_variable cv;
-};
+    private:
+        tbb::concurrent_priority_queue<T, Compare> q;
+        std::atomic<size_t> count{0};
+    };
 }
 
 #endif // CONCURRENT_PRIORITY_QUEUE_H

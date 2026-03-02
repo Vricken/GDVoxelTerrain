@@ -11,7 +11,8 @@
 #include <memory>
 #include <vector>
 
-namespace godot {
+namespace godot
+{
 
   class JarVoxelTerrain;
 
@@ -21,9 +22,9 @@ namespace godot {
     float _value = 0;
     int LoD = 0;
     bool _isGenerated = false; // if true, already generated from SDF.
-    bool _isModified = false; // if true, modified, so should not be deleted.
-    bool _isDirty = false; // if true, needs to recalculate value from children
-    bool _isEnqueued = false; // if true, is enqueued for meshing
+    bool _isModified = false;  // if true, modified, so should not be deleted.
+    bool _isDirty = false;     // if true, needs to recalculate value from children
+    bool _isEnqueued = false;  // if true, is enqueued for meshing
     uint8_t _isMaterialized;
 
     JarVoxelChunk *_chunk = nullptr;
@@ -43,6 +44,7 @@ namespace godot {
     void populateUniqueLoDValues(std::vector<int> &lodValues) const;
 
     bool should_delete_chunk(const JarVoxelTerrain &terrain) const;
+    void build_subtree(JarVoxelTerrain &terrain, int depth);
 
     void update_if_dirty();
 
@@ -89,7 +91,7 @@ namespace godot {
     // private:
 
   protected:
-    inline virtual std::unique_ptr<VoxelOctreeNode> create_child_node(const glm::vec3 &center, uint32_t size) override;
+    virtual std::unique_ptr<VoxelOctreeNode> create_child_node(const glm::vec3 &center, uint32_t size) override;
   };
 }
 

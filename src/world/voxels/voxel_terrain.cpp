@@ -76,6 +76,25 @@ void JarVoxelTerrain::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::INT, "performance_collider_max_lod_threshold"), "set_collider_max_lod_threshold",
                  "get_collider_max_lod_threshold");
 
+    ClassDB::bind_method(D_METHOD("get_parallel_octree_build"), &JarVoxelTerrain::get_parallel_octree_build);
+    ClassDB::bind_method(D_METHOD("set_parallel_octree_build", "value"),
+                         &JarVoxelTerrain::set_parallel_octree_build);
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "performance_parallel_octree_build"), "set_parallel_octree_build",
+                 "get_parallel_octree_build");
+
+    ClassDB::bind_method(D_METHOD("get_parallel_octree_max_depth"), &JarVoxelTerrain::get_parallel_octree_max_depth);
+    ClassDB::bind_method(D_METHOD("set_parallel_octree_max_depth", "value"),
+                         &JarVoxelTerrain::set_parallel_octree_max_depth);
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "performance_parallel_octree_max_depth"),
+                 "set_parallel_octree_max_depth", "get_parallel_octree_max_depth");
+
+    ClassDB::bind_method(D_METHOD("get_parallel_octree_min_size_log2"),
+                         &JarVoxelTerrain::get_parallel_octree_min_size_log2);
+    ClassDB::bind_method(D_METHOD("set_parallel_octree_min_size_log2", "value"),
+                         &JarVoxelTerrain::set_parallel_octree_min_size_log2);
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "performance_parallel_octree_min_size_log2"),
+                 "set_parallel_octree_min_size_log2", "get_parallel_octree_min_size_log2");
+
     // -------------------------------------------------- LOD --------------------------------------------------
     ADD_GROUP("Level Of Detail", "lod_");
     ClassDB::bind_method(D_METHOD("get_lod_level_count"), &JarVoxelTerrain::get_lod_level_count);
@@ -125,6 +144,7 @@ JarVoxelTerrain::~JarVoxelTerrain()
     {
         _buildThread.join();
     }
+    clear_chunk_pool();
     _meshComputeScheduler.reset();
 }
 
@@ -144,12 +164,68 @@ void JarVoxelTerrain::enqueue_chunk_collider(VoxelOctreeNode *node)
 {
     if (node == nullptr)
         return;
+
+    if (!_updateChunkCollidersSet.insert(node).second)
+        return;
+
     _updateChunkCollidersQueue.push(node);
 }
 
 void JarVoxelTerrain::enqueue_chunk_update(VoxelOctreeNode &node)
 {
     _meshComputeScheduler->enqueue(node);
+}
+
+JarVoxelChunk *JarVoxelTerrain::acquire_chunk()
+{
+    JarVoxelChunk *chunk = nullptr;
+    if (!_chunkPool.empty())
+    {
+        chunk = _chunkPool.back();
+        _chunkPool.pop_back();
+    }
+    else
+    {
+        if (_chunkScene.is_null())
+            return nullptr;
+        chunk = static_cast<JarVoxelChunk *>(_chunkScene->instantiate());
+    }
+
+    if (chunk == nullptr)
+        return nullptr;
+
+    if (chunk->get_parent() == nullptr)
+        add_child(chunk);
+
+    chunk->set_visible(true);
+    return chunk;
+}
+
+void JarVoxelTerrain::release_chunk(JarVoxelChunk *chunk)
+{
+    if (chunk == nullptr)
+        return;
+
+    chunk->prepare_for_pool();
+    chunk->set_visible(false);
+
+    if (static_cast<int>(_chunkPool.size()) >= _maxChunkPoolSize)
+    {
+        chunk->queue_free();
+        return;
+    }
+
+    _chunkPool.push_back(chunk);
+}
+
+void JarVoxelTerrain::clear_chunk_pool()
+{
+    for (JarVoxelChunk *chunk : _chunkPool)
+    {
+        if (chunk != nullptr)
+            chunk->queue_free();
+    }
+    _chunkPool.clear();
 }
 
 Node3D *JarVoxelTerrain::get_player_node() const
@@ -272,7 +348,7 @@ int JarVoxelTerrain::get_max_concurrent_tasks() const
 }
 void JarVoxelTerrain::set_max_concurrent_tasks(int value)
 {
-    _maxConcurrentTasks = value;
+    _maxConcurrentTasks = std::max(1, value);
 }
 
 int JarVoxelTerrain::get_updated_colliders_per_second() const
@@ -292,6 +368,36 @@ int godot::JarVoxelTerrain::get_collider_max_lod_threshold() const
 void godot::JarVoxelTerrain::set_collider_max_lod_threshold(int value)
 {
     _collider_max_lod_threshold = value;
+}
+
+bool JarVoxelTerrain::get_parallel_octree_build() const
+{
+    return _parallel_octree_build;
+}
+
+void JarVoxelTerrain::set_parallel_octree_build(bool value)
+{
+    _parallel_octree_build = value;
+}
+
+int JarVoxelTerrain::get_parallel_octree_max_depth() const
+{
+    return _parallel_octree_max_depth;
+}
+
+void JarVoxelTerrain::set_parallel_octree_max_depth(int value)
+{
+    _parallel_octree_max_depth = std::max(0, value);
+}
+
+int JarVoxelTerrain::get_parallel_octree_min_size_log2() const
+{
+    return _parallel_octree_min_size_log2;
+}
+
+void JarVoxelTerrain::set_parallel_octree_min_size_log2(int value)
+{
+    _parallel_octree_min_size_log2 = std::max(0, value);
 }
 
 int JarVoxelTerrain::get_lod_level_count() const
@@ -360,6 +466,7 @@ void JarVoxelTerrain::_notification(int p_what)
             _buildThread.join();
         }
         _isBuilding.store(false, std::memory_order_release);
+        clear_chunk_pool();
         break;
     }
     case NOTIFICATION_INTERNAL_PROCESS:
@@ -464,6 +571,7 @@ void JarVoxelTerrain::process_chunk_queue(float delta)
     {
         VoxelOctreeNode *node = _updateChunkCollidersQueue.front();
         _updateChunkCollidersQueue.pop();
+        _updateChunkCollidersSet.erase(node);
         if (node == nullptr)
             continue;
         JarVoxelChunk *chunk = node->get_chunk();

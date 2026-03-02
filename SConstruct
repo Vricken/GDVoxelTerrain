@@ -1,11 +1,56 @@
 #!/usr/bin/env python
 import os
-import sys
 # from scons_compiledb import compile_db # Import the compile_db function # Call the compile_db function to enable compile_commands.json generation
 # compile_db()
 
 # Import the SConstruct from godot-cpp
 env = SConscript("godot-cpp/SConstruct")
+
+SCRIPT_DIR = Dir(".").abspath
+VENDORED_TBB_DIR = os.path.join(SCRIPT_DIR, "third_party", "tbb")
+
+def get_vendored_tbb_include_dir():
+    return os.path.join(VENDORED_TBB_DIR, "include")
+
+
+def get_vendored_tbb_lib_dir(build_env):
+    platform = build_env["platform"]
+    arch = build_env["arch"]
+    return os.path.join(VENDORED_TBB_DIR, "lib", "{}-{}".format(platform, arch))
+
+
+def get_vendored_tbb_static_lib(build_env):
+    return os.path.join(get_vendored_tbb_lib_dir(build_env), "libtbb.a")
+
+def configure_tbb(build_env):
+    include_dir = get_vendored_tbb_include_dir()
+    lib_dir = get_vendored_tbb_lib_dir(build_env)
+
+    include_tbb_header = os.path.join(get_vendored_tbb_include_dir(), "tbb", "concurrent_priority_queue.h")
+    include_oneapi_header = os.path.join(get_vendored_tbb_include_dir(), "oneapi", "tbb", "concurrent_priority_queue.h")
+    static_lib = get_vendored_tbb_static_lib(build_env)
+
+    missing = []
+    if not os.path.exists(include_tbb_header):
+        missing.append(include_tbb_header)
+    if not os.path.exists(include_oneapi_header):
+        missing.append(include_oneapi_header)
+    if not os.path.exists(static_lib):
+        missing.append(static_lib)
+
+    if missing:
+        print("oneTBB vendored files are required but missing:")
+        for path in missing:
+            print("  - {}".format(path))
+        Exit(1)
+
+    build_env.Append(CPPPATH=[include_dir])
+    build_env.Append(LIBPATH=[lib_dir])
+    build_env.Append(LIBS=["tbb"])
+
+    print("Using required vendored oneTBB concurrent_priority_queue backend.")
+
+configure_tbb(env)
 
 # Add necessary include directories
 env.Append(CPPPATH=[

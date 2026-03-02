@@ -21,6 +21,7 @@
 #include <atomic>
 #include <queue>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #include "voxel_terrain_material.h"
 
@@ -51,7 +52,11 @@ namespace godot
 
     std::queue<ModifySettings> _modifySettingsQueue;
     std::queue<VoxelOctreeNode *> _updateChunkCollidersQueue;
+    std::unordered_set<VoxelOctreeNode *> _updateChunkCollidersSet;
     // std::queue<VoxelOctreeNode*> _deleteChunkQueue;
+
+    std::vector<JarVoxelChunk *> _chunkPool;
+    int _maxChunkPoolSize = 2048;
 
     // Exported variables
     float _octreeScale = 1.0f;
@@ -73,6 +78,9 @@ namespace godot
     int _maxConcurrentTasks = 12;
     int _updatedCollidersPerSecond = 128;
     int _collider_max_lod_threshold = 1;
+    bool _parallel_octree_build = true;
+    int _parallel_octree_max_depth = 1;
+    int _parallel_octree_min_size_log2 = 9;
 
     // LOD
     JarVoxelLoD _voxelLod;
@@ -95,6 +103,7 @@ namespace godot
     void process_chunk_queue(float delta);
     void generate_epsilons();
     void process_modify_queue();
+    void clear_chunk_pool();
 
     JarWorld *_world = nullptr;
     Node3D *_playerNode = nullptr;
@@ -115,6 +124,8 @@ namespace godot
     // chunks
     void enqueue_chunk_collider(VoxelOctreeNode *node);
     void enqueue_chunk_update(VoxelOctreeNode &node);
+    JarVoxelChunk *acquire_chunk();
+    void release_chunk(JarVoxelChunk *chunk);
 
     // properties
     bool is_building() const;
@@ -166,6 +177,15 @@ namespace godot
 
     int get_collider_max_lod_threshold() const;
     void set_collider_max_lod_threshold(int value);
+
+    bool get_parallel_octree_build() const;
+    void set_parallel_octree_build(bool value);
+
+    int get_parallel_octree_max_depth() const;
+    void set_parallel_octree_max_depth(int value);
+
+    int get_parallel_octree_min_size_log2() const;
+    void set_parallel_octree_min_size_log2(int value);
 
     // LOD
 
