@@ -21,7 +21,6 @@
 #include <atomic>
 #include <queue>
 #include <thread>
-#include <unordered_set>
 #include <vector>
 #include "voxel_terrain_material.h"
 
@@ -52,7 +51,6 @@ namespace godot
 
     std::queue<ModifySettings> _modifySettingsQueue;
     std::queue<VoxelOctreeNode *> _updateChunkCollidersQueue;
-    std::unordered_set<VoxelOctreeNode *> _updateChunkCollidersSet;
     // std::queue<VoxelOctreeNode*> _deleteChunkQueue;
 
     std::vector<JarVoxelChunk *> _chunkPool;
@@ -81,6 +79,7 @@ namespace godot
     bool _parallel_octree_build = true;
     int _parallel_octree_max_depth = 1;
     int _parallel_octree_min_size_log2 = 9;
+    int _parallel_octree_thread_count = 2;
 
     // LOD
     JarVoxelLoD _voxelLod;
@@ -186,6 +185,9 @@ namespace godot
 
     int get_parallel_octree_min_size_log2() const;
     void set_parallel_octree_min_size_log2(int value);
+
+    int get_parallel_octree_thread_count() const;
+    void set_parallel_octree_thread_count(int value);
 
     // LOD
 

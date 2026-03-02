@@ -95,6 +95,13 @@ void JarVoxelTerrain::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::INT, "performance_parallel_octree_min_size_log2"),
                  "set_parallel_octree_min_size_log2", "get_parallel_octree_min_size_log2");
 
+    ClassDB::bind_method(D_METHOD("get_parallel_octree_thread_count"),
+                         &JarVoxelTerrain::get_parallel_octree_thread_count);
+    ClassDB::bind_method(D_METHOD("set_parallel_octree_thread_count", "value"),
+                         &JarVoxelTerrain::set_parallel_octree_thread_count);
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "performance_parallel_octree_thread_count"),
+                 "set_parallel_octree_thread_count", "get_parallel_octree_thread_count");
+
     // -------------------------------------------------- LOD --------------------------------------------------
     ADD_GROUP("Level Of Detail", "lod_");
     ClassDB::bind_method(D_METHOD("get_lod_level_count"), &JarVoxelTerrain::get_lod_level_count);
@@ -165,9 +172,10 @@ void JarVoxelTerrain::enqueue_chunk_collider(VoxelOctreeNode *node)
     if (node == nullptr)
         return;
 
-    if (!_updateChunkCollidersSet.insert(node).second)
+    if (node->is_collider_queued())
         return;
 
+    node->set_collider_queued(true);
     _updateChunkCollidersQueue.push(node);
 }
 
@@ -400,6 +408,16 @@ void JarVoxelTerrain::set_parallel_octree_min_size_log2(int value)
     _parallel_octree_min_size_log2 = std::max(0, value);
 }
 
+int JarVoxelTerrain::get_parallel_octree_thread_count() const
+{
+    return _parallel_octree_thread_count;
+}
+
+void JarVoxelTerrain::set_parallel_octree_thread_count(int value)
+{
+    _parallel_octree_thread_count = std::max(0, value);
+}
+
 int JarVoxelTerrain::get_lod_level_count() const
 {
     return _lod_level_count;
@@ -571,9 +589,9 @@ void JarVoxelTerrain::process_chunk_queue(float delta)
     {
         VoxelOctreeNode *node = _updateChunkCollidersQueue.front();
         _updateChunkCollidersQueue.pop();
-        _updateChunkCollidersSet.erase(node);
         if (node == nullptr)
             continue;
+        node->set_collider_queued(false);
         JarVoxelChunk *chunk = node->get_chunk();
         if (chunk == nullptr)
             continue;

@@ -21,10 +21,11 @@ namespace godot
   private:
     float _value = 0;
     int LoD = 0;
-    bool _isGenerated = false; // if true, already generated from SDF.
-    bool _isModified = false;  // if true, modified, so should not be deleted.
-    bool _isDirty = false;     // if true, needs to recalculate value from children
-    bool _isEnqueued = false;  // if true, is enqueued for meshing
+    bool _isGenerated = false;      // if true, already generated from SDF.
+    bool _isModified = false;       // if true, modified, so should not be deleted.
+    bool _isDirty = false;          // if true, needs to recalculate value from children
+    bool _isEnqueued = false;       // if true, is enqueued for meshing
+    bool _isColliderQueued = false; // if true, already queued for collider update
     uint8_t _isMaterialized;
 
     JarVoxelChunk *_chunk = nullptr;
@@ -44,7 +45,8 @@ namespace godot
     void populateUniqueLoDValues(std::vector<int> &lodValues) const;
 
     bool should_delete_chunk(const JarVoxelTerrain &terrain) const;
-    void build_subtree(JarVoxelTerrain &terrain, int depth);
+    void build_subtree(JarVoxelTerrain &terrain, int depth, std::vector<VoxelOctreeNode *> &pending_updates,
+                       JarSignedDistanceField *sdf, float octree_scale);
 
     void update_if_dirty();
 
@@ -61,6 +63,8 @@ namespace godot
     bool is_above_chunk(const JarVoxelTerrain &terrain) const;
     bool is_above_min_chunk(const JarVoxelTerrain &terrain) const;
     bool is_enqueued() const;
+    bool is_collider_queued() const { return _isColliderQueued; }
+    void set_collider_queued(bool value) { _isColliderQueued = value; }
     void finished_meshing_notify_parent_and_children() const;
     bool is_parent_enqueued() const;
     bool is_any_children_enqueued() const;

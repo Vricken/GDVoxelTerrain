@@ -2,6 +2,8 @@
 #include "voxel_terrain.h"
 #include <algorithm>
 #include <cmath>
+#include <thread>
+#include <tbb/global_control.h>
 #include <tbb/task_group.h>
 
 using namespace godot;
@@ -252,10 +254,39 @@ uint16_t VoxelOctreeNode::compute_boundaries(const JarVoxelTerrain &terrain) con
 
 void VoxelOctreeNode::build(JarVoxelTerrain &terrain)
 {
-    build_subtree(terrain, 0);
+    Ref<JarSignedDistanceField> sdf_ref = terrain.get_sdf();
+    JarSignedDistanceField *sdf = sdf_ref.ptr();
+    if (sdf == nullptr)
+        return;
+
+    const float octree_scale = terrain.get_octree_scale();
+
+    std::vector<VoxelOctreeNode *> pending_updates;
+    pending_updates.reserve(2048);
+
+    if (terrain.get_parallel_octree_build())
+    {
+        const unsigned int hw_threads = std::max(1u, std::thread::hardware_concurrency());
+        const int configured_threads = terrain.get_parallel_octree_thread_count();
+        const unsigned int octree_threads =
+            configured_threads > 0 ? static_cast<unsigned int>(configured_threads) : std::max(2u, hw_threads / 2);
+        tbb::global_control octree_parallelism(tbb::global_control::max_allowed_parallelism, octree_threads);
+        build_subtree(terrain, 0, pending_updates, sdf, octree_scale);
+    }
+    else
+    {
+        build_subtree(terrain, 0, pending_updates, sdf, octree_scale);
+    }
+
+    for (VoxelOctreeNode *node : pending_updates)
+    {
+        if (node != nullptr)
+            node->queue_update(terrain);
+    }
 }
 
-void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth)
+void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth, std::vector<VoxelOctreeNode *> &pending_updates,
+                                    JarSignedDistanceField *sdf, float octree_scale)
 {
     LoD = terrain.desired_lod(*this);
 
@@ -264,12 +295,14 @@ void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth)
 
     if (!_isGenerated)
     {
-        float value = terrain.get_sdf()->distance(_center);
-        glm::vec3 normal = terrain.need_normals() ? terrain.get_sdf()->normal(_center) : glm::vec3(0.0f);
+        float value = sdf->distance(_center);
+        glm::vec3 normal = terrain.need_normals() ? sdf->normal(_center) : glm::vec3(0.0f);
         set_value(value, normal, 0);
-        if (has_surface(terrain, value) && (_sizeLog2 > LoD))
+        const bool has_surface_here =
+            std::abs(value) < (1 << _sizeLog2) * octree_scale * 1.44224957f * 1.75f;
+        if (has_surface_here && (_sizeLog2 > LoD))
         {
-            subdivide(terrain.get_octree_scale());
+            subdivide(octree_scale);
             _isGenerated = true;
         }
         // if we don't subdivide further, we mark it as a fully realized subtree
@@ -283,7 +316,7 @@ void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth)
 
     if (is_chunk(terrain) && !is_leaf() &&
         (_chunk == nullptr || (_chunk->get_boundaries() != compute_boundaries(terrain))))
-        queue_update(terrain);
+        pending_updates.push_back(this);
 
     if (!is_leaf() && !(is_chunk(terrain) && (_chunk != nullptr)) && // || is_enqueued()
         (!is_materialized() || is_above_min_chunk(terrain)))
@@ -294,19 +327,27 @@ void VoxelOctreeNode::build_subtree(JarVoxelTerrain &terrain, int depth)
 
         if (use_parallel_subtrees)
         {
+            std::array<std::vector<VoxelOctreeNode *>, 8> child_updates;
             tbb::task_group task_group;
-            for (auto &child : *_children)
+            for (size_t child_index = 0; child_index < _children->size(); ++child_index)
             {
-                VoxelOctreeNode *child_ptr = child.get();
-                task_group.run([child_ptr, &terrain, depth]()
-                               { child_ptr->build_subtree(terrain, depth + 1); });
+                VoxelOctreeNode *child_ptr = _children->at(child_index).get();
+                task_group.run([child_ptr, &terrain, depth, &child_updates, child_index, sdf, octree_scale]()
+                               { child_ptr->build_subtree(terrain, depth + 1, child_updates[child_index], sdf, octree_scale); });
             }
             task_group.wait();
+
+            for (auto &updates : child_updates)
+            {
+                if (updates.empty())
+                    continue;
+                pending_updates.insert(pending_updates.end(), updates.begin(), updates.end());
+            }
         }
         else
         {
             for (auto &child : *_children)
-                child->build_subtree(terrain, depth + 1);
+                child->build_subtree(terrain, depth + 1, pending_updates, sdf, octree_scale);
         }
     }
 

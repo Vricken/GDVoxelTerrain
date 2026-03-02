@@ -37,6 +37,8 @@ chunk_scene = ExtResource("1_0cm30")
 sdf = ExtResource("2_onu7k")
 performance_max_concurrent_tasks = 20
 performance_parallel_octree_build = true
+performance_parallel_octree_max_depth = 1
+performance_parallel_octree_thread_count = 2
 population_terrain_details = Array[JarTerrainDetail]([ExtResource("3_onvmd")])
 transform = Transform3D(1, 0, 0.000401426, 0, 1, 0, -0.000401426, 0, 1, 0, 0, 0)
 
